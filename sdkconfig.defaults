@@ -6,6 +6,9 @@ CONFIG_IDF_EXPERIMENTAL_FEATURES=y
 
 CONFIG_SPI_FLASH_UNDER_HIGH_FREQ=y
 CONFIG_SPI_FLASH_HPM_ENA=y
+# the bootloader is not DC-aware (BOOTLOADER_FLASH_DC_AWARE), so HPM-DC was
+# never active; say so explicitly (IDF 6 makes the #warning an error)
+CONFIG_SPI_FLASH_HPM_DC_DISABLE=y
 CONFIG_SPI_FLASH_ROM_IMPL=y
 
 # disable interrupt watchdog
