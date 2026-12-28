@@ -142,16 +142,6 @@ extern "C" void app_main(void) {
                            auto temp = imu->get_temperature();
                            auto orientation = imu->get_orientation();
                            auto gravity_vector = imu->get_gravity_vector();
-                           // if we're on the box (not the box-3) then the xy
-                           // axes are rotated clockwise 90 degrees; we need to
-                           // adjust for that
-                           auto box_type = box.box_type();
-                           if (box_type == espp::EspBox::BoxType::BOX) {
-                             // invert the x value
-                             gravity_vector.x = -gravity_vector.x;
-                             // swap x and y axes
-                             std::swap(gravity_vector.x, gravity_vector.y);
-                           }
 
                            logger.debug("IMU Data: {{ accel: {}, gyro: {}, temp: {:.2f}, "
                                         "orientation: {}, gravity: {} }}",
