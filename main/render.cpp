@@ -90,7 +90,8 @@ bool video_task_callback(std::mutex &m, std::condition_variable &cv, bool &task_
         _buf[dst_index + 1] = _frame[src_index + 1];
       }
     }
-    box.write_lcd_frame(x_offset, y + y_offset, display_width, num_lines, (uint8_t *)&_buf[0]);
+    box.write_lcd_frame(x_offset, y + y_offset, display_width, num_lines,
+                        reinterpret_cast<uint8_t *>(_buf));
   }
   return false;
 }
