@@ -1,64 +1,126 @@
 # ESP-BOX Fluidsim
 
-Example repository using espp components to have an interactive fluid simulation
-on the ESP32-S3-BOX and ESP32-S3-BOX-3, using the IMU to measure the gravity
-vector and using the touchscreen for other fluid interactions.
+Water in a box that fits in your hand. Tilt it and the water runs to the other
+side. Drag your finger through it and it splashes.
 
-https://github.com/user-attachments/assets/d6483866-30f6-4c09-b3e8-c47c18a84001
+<p align="center">
+  <img src="docs/fluidsim.webp" width="480" alt="An ESP32-S3-BOX with simulated water on its display. A ball splashes through the water, then the BOX is tilted to both sides and turned upside down, and the water always runs to the lowest corner" />
+</p>
 
-![image](https://github.com/user-attachments/assets/19921856-58a1-4680-b37f-32216320a8ce)
+It is a real fluid simulation, not an animation: 728 particles, computed on an
+ESP32-S3-BOX or ESP32-S3-BOX-3 for every picture. The motion sensor says where
+down is, and the touchscreen moves the ball.
 
-https://github.com/user-attachments/assets/37ce65c0-ff92-4d34-8756-d0fdd518413c
+<sub>The clip is a recording of what a BOX computed and drew, at its own speed. A
+script did the tilting and touching, and the outline of the BOX is drawn round
+it.</sub>
 
-This repository implements an embedded c++ (header-only) version of [Ten Minute
-Physics' FLIP Fluid
-Simulation](https://matthias-research.github.io/pages/tenMinutePhysics/index.html).
+<!-- markdown-toc start - Don't edit this section. Run M-x markdown-toc-refresh-toc -->
+**Table of Contents**
 
-This project was inspired by
-https://hackaday.io/project/202470-esp32-fluid-simulation-on-16x16-led-matrix.
+- [ESP-BOX Fluidsim](#esp-box-fluidsim)
+  - [Try it](#try-it)
+    - [Without building it](#without-building-it)
+    - [Build and flash](#build-and-flash)
+  - [What to do with it](#what-to-do-with-it)
+  - [How it works](#how-it-works)
+  - [Make it your own](#make-it-your-own)
+  - [On the real thing](#on-the-real-thing)
+  - [Credits](#credits)
+  - [Developing](#developing)
+    - [Code style](#code-style)
 
-## Cloning
+<!-- markdown-toc end -->
 
-Since this repo contains a submodule, you need to make sure you clone it
-recursively, e.g. with:
+## Try it
+
+### Without building it
+
+Each [release](https://github.com/finger563/esp-box-fluidsim/releases) has a
+program for Windows, macOS and Linux that flashes the BOX. Plug it in and run the
+one for your computer.
+
+### Build and flash
+
+You need ESP-IDF v6.1 or newer. Clone this repository, build the project, flash
+it to the board, and run the monitor to view the serial output:
 
 ``` sh
-git clone --recurse-submodules https://github.com/finger563/esp-box-fluidsim
-```
-
-Alternatively, you can always ensure the submodules are up to date after cloning
-(or if you forgot to clone recursively) by running:
-
-``` sh
-git submodule update --init --recursive
-```
-
-## Build and Flash
-
-Build the project and flash it to the board, then run monitor tool to view serial output:
-
-```
+git clone https://github.com/finger563/esp-box-fluidsim
+cd esp-box-fluidsim
 idf.py -p PORT flash monitor
 ```
 
-(Replace PORT with the name of the serial port to use.)
+(Replace PORT with the name of the serial port to use. To exit the serial
+monitor, type ``Ctrl-]``. The Getting Started Guide of ESP-IDF has the full steps
+to configure and use it.)
 
-(To exit the serial monitor, type ``Ctrl-]``.)
+## What to do with it
 
-See the Getting Started Guide for full steps to configure and use ESP-IDF to build projects.
+- **Tilt it.** The water runs to whichever side is down.
+- **Turn it upside down**, or all the way round.
+- **Drag the ball** through the water. It goes where you touch, and stays where you
+  let go.
+- **Turn it fast** and the water sprays. Spray is white, as foam is.
 
-## Output
+## How it works
 
-![image](https://github.com/user-attachments/assets/26bc0268-bc53-4949-91d0-7f540449c2ac)
-![image](https://github.com/user-attachments/assets/19921856-58a1-4680-b37f-32216320a8ce)
-![image](https://github.com/user-attachments/assets/3f373d48-71a2-4acc-9d72-eb133fbd9ee0)
+The simulation is FLIP (fluid implicit particle), which film effects use too. It
+uses particles for what moves, and a grid for what keeps water from being
+squeezed. For each picture it goes through these steps:
 
-https://github.com/user-attachments/assets/4c19dea8-bcb9-4b38-93b3-ad01f3c6f904
+1. **Move** each particle as gravity and its own speed say.
+2. **Push apart** particles that overlap, and stop them at the walls and the ball.
+3. **Carry over** the speeds of the particles to a grid of 54 x 41 cells.
+4. **Solve**: change the speeds in the grid until as much water flows out of each
+   cell as into it. That takes 50 rounds.
+5. **Carry back** the change to the particles.
+
+A BOX does that about 16 times a second, and draws it:
+
+| Core | What it does |
+|---|---|
+| 0 | Reads the motion sensor 100 times a second, and sends the pictures to the display |
+| 1 | Simulates the water, and draws the particles and the ball |
+
+The simulation is a single header,
+[`fluidsim.hpp`](./components/fluidsim/include/fluidsim.hpp), that knows nothing
+about the BOX. The board, the sensor's filter and the timers come from
+[espp](https://github.com/esp-cpp/espp).
+
+## Make it your own
+
+These are all in [`main/main.cpp`](./main/main.cpp):
+
+| Change | And you get |
+|---|---|
+| `relWaterWidth`, `relWaterHeight` | More or less water, and slower or faster pictures |
+| `flip_ratio` | Livelier water near 1, thicker near 0 |
+| `num_pressure_iters` | Stiffer water with more rounds, faster pictures with fewer |
+| `obstacle_radius` | A larger or smaller ball |
+| `g` | The Moon, with -1.62 |
+| `4 * dt` | How fast time goes by: 1 is real, 4 looks better at this size |
+
+## On the real thing
 
 https://github.com/user-attachments/assets/d6483866-30f6-4c09-b3e8-c47c18a84001
 
 https://github.com/user-attachments/assets/37ce65c0-ff92-4d34-8756-d0fdd518413c
 
+https://github.com/user-attachments/assets/4c19dea8-bcb9-4b38-93b3-ad01f3c6f904
+
+<p align="center">
+  <img width="32%" alt="The simulation on the BOX" src="https://github.com/user-attachments/assets/19921856-58a1-4680-b37f-32216320a8ce" />
+  <img width="32%" alt="The simulation on the BOX" src="https://github.com/user-attachments/assets/26bc0268-bc53-4949-91d0-7f540449c2ac" />
+  <img width="32%" alt="The simulation on the BOX" src="https://github.com/user-attachments/assets/3f373d48-71a2-4acc-9d72-eb133fbd9ee0" />
+</p>
+
+## Credits
+
+- The simulation is an embedded C++ version of [Ten Minute Physics' FLIP Fluid
+  Simulation](https://matthias-research.github.io/pages/tenMinutePhysics/index.html).
+- The project was inspired by [a fluid simulation on a 16x16 LED
+  matrix](https://hackaday.io/project/202470-esp32-fluid-simulation-on-16x16-led-matrix).
 
 ## Developing
 
