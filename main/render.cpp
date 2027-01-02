@@ -37,7 +37,7 @@ static QueueHandle_t full_scenes = nullptr;
 /// A filled circle: how far each of its columns goes up and down from the middle
 class Disc {
 public:
-  static constexpr int max_radius = 64;
+  static constexpr int max_radius = max_disc_radius;
 
   void set_radius(int radius) {
     radius_ = std::clamp(radius, 0, max_radius);
@@ -107,6 +107,11 @@ static bool video_task_callback(std::mutex &m, std::condition_variable &cv, bool
 bool initialize_render(size_t num_dots, int dot_radius, int ball_radius) {
   if (video_task) {
     logger.error("render is already initialized!");
+    return false;
+  }
+  if (std::max(dot_radius, ball_radius) > max_disc_radius) {
+    logger.error("the particles and the ball can have a radius of {} pixels at most!",
+                 max_disc_radius);
     return false;
   }
 

@@ -410,8 +410,7 @@ public:
         if (particleRestDensity > 0.0f && compensateDrift)
           compression = std::max(particleDensity[center] - particleRestDensity, 0.0f);
 
-        fluidCells.push_back(
-            {static_cast<uint16_t>(center), open == 4.0f, overRelaxation / open, compression});
+        fluidCells.push_back({center, open == 4.0f, overRelaxation / open, compression});
       }
     }
 
@@ -443,13 +442,14 @@ public:
 
   void updateParticleColors(float dt) {
     float h1 = fInvSpacing;
-    // foam fades as fast with many pictures a second as with few
-    const float fade = 0.04f * dt;
+    // for each second and not for each picture, so that there is as much foam with many of them
+    // as with few
+    const float fade = 0.07f * dt;
 
     for (int i = 0; i < numParticles; i++) {
       particleColor[3 * i] = std::clamp(particleColor[3 * i] - fade, 0.0f, 1.0f);
       particleColor[3 * i + 1] = std::clamp(particleColor[3 * i + 1] - fade, 0.0f, 1.0f);
-      particleColor[3 * i + 1] = std::clamp(particleColor[3 * i + 2] + fade, 0.0f, 1.0f);
+      particleColor[3 * i + 2] = std::clamp(particleColor[3 * i + 2] + fade, 0.0f, 1.0f);
 
       float x = particlePos[2 * i];
       float y = particlePos[2 * i + 1];
@@ -542,21 +542,28 @@ public:
     int n = fNumY;
     // float cd = 1.0f / espp::fast_inv_sqrt(2) * h;
 
-    for (int i = 1; i < fNumX - 2; i++) {
-      for (int j = 1; j < fNumY - 2; j++) {
+    for (int i = 1; i < fNumX - 1; i++) {
+      for (int j = 1; j < fNumY - 1; j++) {
+        const int center = i * n + j;
 
-        s[i * n + j] = 1.0f;
+        s[center] = 1.0f;
 
         // NOTE: in float, as double is calculated in software on many chips
         float dx = (i + 0.5f) * h - x;
         float dy = (j + 0.5f) * h - y;
 
         if (dx * dx + dy * dy < r * r) {
-          s[i * n + j] = 0.0f;
-          u[i * n + j] = vx;
-          u[(i + 1) * n + j] = vx;
-          v[i * n + j] = vy;
-          v[i * n + j + 1] = vy;
+          s[center] = 0.0f;
+          // It moves the water at each of its sides, but not through the walls of the tank: what
+          // is set there stays, as they are solid, and would go on when it is somewhere else
+          if (i > 1)
+            u[center] = vx;
+          if (i < fNumX - 2)
+            u[center + n] = vx;
+          if (j > 1)
+            v[center] = vy;
+          if (j < fNumY - 2)
+            v[center + 1] = vy;
         }
       }
     }
@@ -590,7 +597,7 @@ public:
   float prev_obstacleY = 0.0f;
   float obstacle_velX = 0.0f;
   float obstacle_velY = 0.0f;
-  float maxObstacleSpeed = 500.0f; ///< of it in each direction; across the display in 0.2 s
+  float maxObstacleSpeed = 1200.0f; ///< of it in each direction
 
   // Original:
   int fNumX, fNumY;
@@ -601,7 +608,7 @@ public:
   Data<uint8_t> cellType;
   /// A cell with water in it, for solveIncompressibility()
   struct FluidCell {
-    uint16_t index{0};
+    int index{0};
     bool allOpen{false};  ///< none of its neighbors is solid
     float factor{0};      ///< from what flows out of it to what each side has to change
     float compression{0}; ///< how much denser it is than water at rest
@@ -614,7 +621,7 @@ public:
   float particleRestDensity, particleRadius;
   float pInvSpacing;
   int pNumX, pNumY, pNumCells;
-  Data<uint16_t> numCellParticles, firstCellParticle, cellParticleIds;
+  Data<int> numCellParticles, firstCellParticle, cellParticleIds;
   int numParticles;
   /// empty until updateCellColors()
   Data<float> cellColor;

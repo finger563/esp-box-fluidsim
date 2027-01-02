@@ -111,7 +111,7 @@ These are all in [`main/main.cpp`](./main/main.cpp):
 | `relWaterWidth`, `relWaterHeight` | More or less water, and slower or faster pictures |
 | `flip_ratio` | Livelier water near 1, thicker near 0 (it is for 1/16 s, however many pictures there are) |
 | `num_pressure_iters` | Stiffer water with more rounds, faster pictures with fewer |
-| `obstacle_radius` | A larger or smaller ball |
+| `obstacle_radius` | A larger or smaller ball, up to 53 |
 | `g` | The Moon, with -1.62 |
 | `4 * dt` | How fast time goes by: 1 is real, 4 looks better at this size |
 
