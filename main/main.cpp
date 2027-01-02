@@ -1,5 +1,9 @@
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <thread>
+
+#include <esp_heap_caps.h>
 
 #include "esp-box.hpp"
 #include "kalman_filter.hpp"
@@ -12,6 +16,37 @@
 #include "render.hpp"
 
 using namespace std::chrono_literals;
+
+/// Takes the fast internal memory for the data of the fluid sim, as long as enough of it is left
+/// for everything else, and the slower external memory for the rest.
+template <typename T> struct FastAllocator {
+  using value_type = T;
+  static constexpr size_t min_free_bytes = 32 * 1024;
+
+  FastAllocator() = default;
+  template <typename U> explicit FastAllocator(const FastAllocator<U> &) {}
+
+  T *allocate(size_t n) {
+    static constexpr uint32_t internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    const size_t size = n * sizeof(T);
+    void *p = nullptr;
+    if (heap_caps_get_free_size(internal) >= size + min_free_bytes) {
+      p = heap_caps_malloc(size, internal);
+    }
+    if (!p) {
+      p = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    if (!p) {
+      fmt::print("No memory for the fluid sim, make sure you have SPIRAM enabled!\n");
+      abort();
+    }
+    return static_cast<T *>(p);
+  }
+  void deallocate(T *p, size_t) { heap_caps_free(p); }
+
+  template <typename U> bool operator==(const FastAllocator<U> &) const { return true; }
+};
+using FlipFluid = fluid::FlipFluid<FastAllocator>;
 
 extern "C" void app_main(void) {
   espp::Logger logger({.tag = "Fluidsim", .level = espp::Logger::Verbosity::INFO});
@@ -62,19 +97,11 @@ extern "C" void app_main(void) {
     logger.error("Failed to initialize LCD!");
     return;
   }
-  // set the pixel buffer to be 50 lines high
-  static constexpr size_t pixel_buffer_size = box.lcd_width() * 50;
-  // initialize the LVGL display for the esp-box
-  if (!box.initialize_display(pixel_buffer_size)) {
-    logger.error("Failed to initialize display!");
-    return;
-  }
+  // NOTE: there is no LVGL here, so initialize_display() is not needed. It would take memory for
+  // its buffers, and draw over our pictures.
 
-  // start the render task
-  if (!initialize_render()) {
-    logger.error("Failed to initialize render!");
-    return;
-  }
+  // black until there is the first picture
+  box.write_lcd_frame(0, 0, box.lcd_width(), box.lcd_height(), nullptr);
 
   // initialize the touchpad
   if (!box.initialize_touch(touch_callback)) {
@@ -163,7 +190,6 @@ extern "C" void app_main(void) {
                          }});
 
   // now make the fluid sim
-  static constexpr float density = 1000.0f;
   static constexpr int sim_width = box.lcd_width() / 2;
   static constexpr int sim_height = box.lcd_height() / 2;
   static constexpr int resolution = 40;
@@ -188,21 +214,26 @@ extern "C" void app_main(void) {
               "\t{} spacing",
               max_particles, sim_width, sim_height, numX, numY, particle_radius, spacing);
 
-  std::shared_ptr<fluid::FlipFluid> fluid = std::make_shared<fluid::FlipFluid>(
-      density, sim_width, sim_height, spacing, particle_radius, max_particles);
+  // first, as it needs internal memory: start the render task
+  static constexpr float obstacle_radius = 10.0f;
+  if (!initialize_render(max_particles, particle_radius * spacing, obstacle_radius * spacing)) {
+    logger.error("Failed to initialize render!");
+    return;
+  }
+
+  auto fluid =
+      std::make_shared<FlipFluid>(sim_width, sim_height, spacing, particle_radius, max_particles);
 
   static constexpr float g = -9.81;
-  static constexpr float flip_ratio = 0.9;
+  static constexpr float max_dt = 0.1f;    // s: with fewer pictures than that the water is slower
+  static constexpr float flip_ratio = 0.9; // for 1/16 s, however many pictures there are in it
   static constexpr int num_pressure_iters = 50;
   static constexpr int num_particle_iters = 2;
   static constexpr float over_relaxation = 1.9;
   static constexpr bool compensate_drift = true;
   static constexpr bool separate_particles = true;
-  static constexpr float obstacle_radius = 10.0f;
 
-  static constexpr int lcd_width = box.lcd_width();
   static constexpr int lcd_height = box.lcd_height();
-  static constexpr int framebuffer_size = lcd_width * lcd_height * sizeof(uint16_t);
 
   // create particles
   fluid->numParticles = numX * numY;
@@ -254,7 +285,12 @@ extern "C" void app_main(void) {
          static auto prev_time = esp_timer_get_time();
          auto time = esp_timer_get_time();
          float dt = (time - prev_time) / 1'000'000.0f; // convert us to s
+         if (dt <= 0.0f) {
+           return false;
+         }
          prev_time = time;
+         // a step that is too long throws all of the water into a corner, for good
+         dt = std::min(dt, max_dt);
          // fmt::print("dt: {:.3f}\n", dt);
 
          // get the obstacle position (where the user is touching)
@@ -277,34 +313,15 @@ extern "C" void app_main(void) {
                                  // slow, but because it looks more realistic
                          -g * gravity_vector[0], // NOTE: we invert the x to match the
                                                  // simulation coords
-                         g * gravity_vector[1], flip_ratio, num_pressure_iters, num_particle_iters,
-                         over_relaxation, compensate_drift, separate_particles, obstacle_pos.x(),
-                         obstacle_pos.y(), obstacle_radius);
+                         g * gravity_vector[1], std::pow(flip_ratio, 16 * dt), num_pressure_iters,
+                         num_particle_iters, over_relaxation, compensate_drift, separate_particles,
+                         obstacle_pos.x(), obstacle_pos.y(), obstacle_radius);
 
-         // ping pong between the two full frame buffers
-         static int current_buffer = 0;
-         static auto &box = espp::EspBox::get();
-         static uint16_t *framebuffers[2] = {(uint16_t *)box.frame_buffer0(),
-                                             (uint16_t *)box.frame_buffer1()};
-         uint16_t *framebuffer = framebuffers[current_buffer];
-         current_buffer = current_buffer ? 0 : 1;
-         if (!framebuffer) {
-           fmt::print("No framebuffer, make sure you have SPIRAM enabled!\n");
-           return false;
-         }
-         // clear the frame buffer
-         memset(framebuffer, 0, framebuffer_size);
-
-         // draw the obstacle as a circle
-         {
-           float x = obstacle_pos.x() * spacing;
-           float y = lcd_height - obstacle_pos.y() * spacing;
-           uint16_t color = lv_color_to_u16(lv_color_make(255, 255, 255));
-           render_circle(x, y, obstacle_radius * spacing, color, framebuffer);
-         }
-
-         // render to the active frame buffer
-         float particle_render_radius = particle_radius * spacing;
+         // say where everything is. The render task draws that on the other core, while this
+         // one goes on with the next step
+         Scene &scene = next_scene();
+         scene.ball_x = obstacle_pos.x() * spacing;
+         scene.ball_y = lcd_height - obstacle_pos.y() * spacing;
          for (int i = 0; i < fluid->numParticles; i++) {
            float x = fluid->particlePos[2 * i] * spacing;
            float y = lcd_height - fluid->particlePos[2 * i + 1] * spacing;
@@ -314,15 +331,9 @@ extern "C" void app_main(void) {
            uint8_t blue = fluid->particleColor[3 * i + 2] * 255;
            uint16_t color = lv_color_to_u16(lv_color_make(red, green, blue));
 
-           render_circle(x, y, particle_render_radius, color, framebuffer);
-           // render_rectangle(x, y, particle_render_radius, particle_render_radius, color,
-           // framebuffer);
+           scene.dots[i] = {static_cast<int16_t>(x), static_cast<int16_t>(y), color};
          }
-
-         // then push the frame to the render task using push_frame
-         if (!push_frame(framebuffer)) {
-           // fmt::print("Failed to push frame to render task!\n");
-         }
+         push_scene(scene);
 
          return false;
        },

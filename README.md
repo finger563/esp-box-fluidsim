@@ -11,9 +11,9 @@ It is a real fluid simulation, not an animation: 728 particles, computed on an
 ESP32-S3-BOX or ESP32-S3-BOX-3 for every picture. The motion sensor says where
 down is, and the touchscreen moves the ball.
 
-<sub>The clip is a recording of what a BOX computed and drew, at its own speed. A
-script did the tilting and touching, and the outline of the BOX is drawn round
-it.</sub>
+<sub>The clip is a recording of what a BOX computed and drew, at its own speed. (It is
+from v1.3.0. Now there are three times as many pictures a second.) A script did the
+tilting and touching, and the outline of the BOX is drawn round it.</sub>
 
 <!-- markdown-toc start - Don't edit this section. Run M-x markdown-toc-refresh-toc -->
 **Table of Contents**
@@ -24,6 +24,7 @@ it.</sub>
     - [Build and flash](#build-and-flash)
   - [What to do with it](#what-to-do-with-it)
   - [How it works](#how-it-works)
+    - [What makes it fast](#what-makes-it-fast)
   - [Make it your own](#make-it-your-own)
   - [On the real thing](#on-the-real-thing)
   - [Credits](#credits)
@@ -76,17 +77,30 @@ squeezed. For each picture it goes through these steps:
    cell as into it. That takes 50 rounds.
 5. **Carry back** the change to the particles.
 
-A BOX does that about 16 times a second, and draws it:
+A BOX does that about 48 times a second, and draws it:
 
 | Core | What it does |
 |---|---|
-| 0 | Reads the motion sensor 100 times a second, and sends the pictures to the display |
-| 1 | Simulates the water, and draws the particles and the ball |
+| 0 | Reads the motion sensor 100 times a second, draws the particles and the ball, and sends what has changed to the display |
+| 1 | Simulates the water |
 
 The simulation is a single header,
 [`fluidsim.hpp`](./components/fluidsim/include/fluidsim.hpp), that knows nothing
 about the BOX. The board, the sensor's filter and the timers come from
 [espp](https://github.com/esp-cpp/espp).
+
+### What makes it fast
+
+- **The data of the simulation is in the internal memory**, as far as there is room. The
+  external one is much slower, and each picture reads and writes all of it many times.
+- **The solver works out once what stays the same** in all of its 50 rounds: which cells have
+  water in them, and how each depends on its neighbors.
+- **The pictures are drawn in strips of 40 lines**, in internal memory too, on the other core
+  while the next step is simulated.
+- **Only what has changed is sent**, which
+  [`dirty_regions`](https://components.espressif.com/components/espp/dirty_regions) finds out.
+  That is a little more than half of the picture while the water moves. Sending all of it would
+  take longer than the simulation.
 
 ## Make it your own
 
@@ -95,7 +109,7 @@ These are all in [`main/main.cpp`](./main/main.cpp):
 | Change | And you get |
 |---|---|
 | `relWaterWidth`, `relWaterHeight` | More or less water, and slower or faster pictures |
-| `flip_ratio` | Livelier water near 1, thicker near 0 |
+| `flip_ratio` | Livelier water near 1, thicker near 0 (it is for 1/16 s, however many pictures there are) |
 | `num_pressure_iters` | Stiffer water with more rounds, faster pictures with fewer |
 | `obstacle_radius` | A larger or smaller ball |
 | `g` | The Moon, with -1.62 |

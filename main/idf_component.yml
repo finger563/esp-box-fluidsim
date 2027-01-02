@@ -14,6 +14,7 @@ dependencies:
   #   # `public` flag doesn't have an effect dependencies of the `main` component.
   #   # All dependencies of `main` are public by default.
   #   public: true
+  espp/dirty_regions: '>=1.6.2'
   espp/esp-box: '>=1.6.1'
   espp/filters: '>=1.5.1'
   espp/timer: '>=1.5.1'
