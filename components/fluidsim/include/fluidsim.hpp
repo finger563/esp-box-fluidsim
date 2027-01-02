@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "fast_math.hpp"
@@ -13,42 +14,44 @@
 /// - https://youtu.be/XmzBREkK8kY
 /// - https://github.com/matthias-research/pages/blob/master/tenMinutePhysics/18-flip.html
 ///
-/// The implementation is not optimized for performance, but for simplicity and
-/// readability. It is not meant to be used in production code, but as a
-/// reference for understanding the basics of FLIP simulations.
+/// The implementation is made for simplicity and readability, and only optimized
+/// where most of the time goes: see solveIncompressibility(). It is not meant to
+/// be used in production code, but as a reference for understanding the basics of
+/// FLIP simulations.
 namespace fluid {
-enum CellType {
+enum CellType : uint8_t {
   FLUID,
   AIR,
   SOLID,
 }; // enum class CellType
 
 /// C++ version of the above javascript code:
-class FlipFluid {
+/// @tparam Allocator Where the data is. It is read and written many times for each picture, so a
+///         fast memory makes a large difference. What is used the most is allocated first.
+template <template <typename> class Allocator = std::allocator> class FlipFluid {
 public:
-  FlipFluid(float density, int width, int height, float spacing, float particleRadius,
-            int maxParticles)
-      : density(density)
-      , fNumX(std::floor(width / spacing) + 1)
+  template <typename T> using Data = std::vector<T, Allocator<T>>;
+
+  FlipFluid(int width, int height, float spacing, float particleRadius, int maxParticles)
+      : fNumX(std::floor(width / spacing) + 1)
       , fNumY(std::floor(height / spacing) + 1)
       , h(std::max(width / fNumX, height / fNumY))
       , fInvSpacing(1.0f / h)
       , fNumCells(fNumX * fNumY)
       , u(fNumCells)
       , v(fNumCells)
+      , s(fNumCells)
+      , cellType(fNumCells)
+      , fluidCells(std::min(fNumCells, maxParticles)) // there is a particle in each
+      , maxParticles(maxParticles)
+      , particlePos(2 * maxParticles)
+      , particleVel(2 * maxParticles)
+      , particleColor(3 * maxParticles)
+      , particleDensity(fNumCells)
       , du(fNumCells)
       , dv(fNumCells)
       , prevU(fNumCells)
       , prevV(fNumCells)
-      , p(fNumCells)
-      , s(fNumCells)
-      , cellType(fNumCells)
-      , cellColor(3 * fNumCells)
-      , maxParticles(maxParticles)
-      , particlePos(2 * maxParticles)
-      , particleColor(3 * maxParticles)
-      , particleVel(2 * maxParticles)
-      , particleDensity(fNumCells)
       , particleRestDensity(0.0f)
       , particleRadius(particleRadius)
       , pInvSpacing(1.0f / (2.2f * particleRadius))
@@ -58,7 +61,11 @@ public:
       , numCellParticles(pNumCells)
       , firstCellParticle(pNumCells + 1)
       , cellParticleIds(maxParticles)
-      , numParticles(0) {}
+      , numParticles(0) {
+    // water is blue, also where it has not been foam yet
+    for (int i = 0; i < maxParticles; i++)
+      particleColor[3 * i + 2] = 1.0f;
+  }
 
   void integrateParticles(float dt, float gravityX, float gravityY) {
     for (int i = 0; i < numParticles; i++) {
@@ -70,8 +77,6 @@ public:
   }
 
   void pushParticlesApart(int numIters) {
-    float colorDiffusionCoeff = 0.001f;
-
     // count particles per cell
     std::fill(numCellParticles.begin(), numCellParticles.end(), 0);
 
@@ -139,23 +144,13 @@ public:
               if (d2 > minDist2 || d2 == 0.0f)
                 continue;
               float inv_d = espp::fast_inv_sqrt(d2);
-              float d = 1.0f / inv_d;
-              float s_ = 0.5f * (minDist - d) * inv_d;
+              float s_ = 0.5f * (minDist * inv_d - 1.0f);
               dx *= s_;
               dy *= s_;
               particlePos[2 * i] -= dx;
               particlePos[2 * i + 1] -= dy;
               particlePos[2 * id] += dx;
               particlePos[2 * id + 1] += dy;
-
-              // diffuse colors
-              for (int k = 0; k < 3; k++) {
-                float color0 = particleColor[3 * i + k];
-                float color1 = particleColor[3 * id + k];
-                float color = (color0 + color1) * 0.5f;
-                particleColor[3 * i + k] = color0 + (color - color0) * colorDiffusionCoeff;
-                particleColor[3 * id + k] = color1 + (color - color1) * colorDiffusionCoeff;
-              }
             }
           }
         }
@@ -374,7 +369,7 @@ public:
       }
 
       if (toGrid) {
-        for (int i = 0; i < f.size(); i++) {
+        for (size_t i = 0; i < f.size(); i++) {
           if (d[i] > 0.0f)
             f[i] /= d[i];
         }
@@ -393,88 +388,82 @@ public:
     }
   }
 
-  void solveIncompressibility(int numIters, float dt, float overRelaxation,
-                              bool compensateDrift = true) {
-    std::fill(p.begin(), p.end(), 0.0f);
+  void solveIncompressibility(int numIters, float overRelaxation, bool compensateDrift = true) {
     prevU = u;
     prevV = v;
 
-    int n = fNumY;
-    float cp = density * h / dt;
+    // What stays the same in all of the rounds: which cells there are, and what each needs
+    const int n = fNumY;
+    fluidCells.clear();
+    for (int i = 1; i < fNumX - 1; i++) {
+      for (int j = 1; j < fNumY - 1; j++) {
+        const int center = i * n + j;
+        if (cellType[center] != CellType::FLUID)
+          continue;
 
-    // for (int i = 0; i < fNumCells; i++) {
-    //   float u = this->u[i];
-    //   float v = this->v[i];
-    // }
+        // how many of its neighbors are not solid
+        const float open = s[center - n] + s[center + n] + s[center - 1] + s[center + 1];
+        if (open == 0.0f)
+          continue;
+
+        float compression = 0.0f;
+        if (particleRestDensity > 0.0f && compensateDrift)
+          compression = std::max(particleDensity[center] - particleRestDensity, 0.0f);
+
+        fluidCells.push_back({center, open == 4.0f, overRelaxation / open, compression});
+      }
+    }
 
     for (int iter = 0; iter < numIters; iter++) {
-      for (int i = 1; i < fNumX - 1; i++) {
-        for (int j = 1; j < fNumY - 1; j++) {
-          if (cellType[i * n + j] != CellType::FLUID)
-            continue;
+      for (const auto &cell : fluidCells) {
+        const int center = cell.index;
+        const int left = center - n;
+        const int right = center + n;
+        const int bottom = center - 1;
+        const int top = center + 1;
 
-          int center = i * n + j;
-          int left = (i - 1) * n + j;
-          int right = (i + 1) * n + j;
-          int bottom = i * n + j - 1;
-          int top = i * n + j + 1;
+        const float div = u[right] - u[center] + v[top] - v[center] - cell.compression;
+        const float p = -div * cell.factor;
 
-          // float s = this->s[center];
-          float sx0 = this->s[left];
-          float sx1 = this->s[right];
-          float sy0 = this->s[bottom];
-          float sy1 = this->s[top];
-          float s_ = sx0 + sx1 + sy0 + sy1;
-          if (s_ == 0.0f)
-            continue;
-
-          float div = this->u[right] - this->u[center] + this->v[top] - this->v[center];
-
-          if (particleRestDensity > 0.0f && compensateDrift) {
-            float compression = particleDensity[i * n + j] - particleRestDensity;
-            if (compression > 0.0f) {
-              float k = 1.0f;
-              div = div - k * compression;
-            }
-          }
-
-          float p_ = -div / s_;
-          p_ *= overRelaxation;
-          this->p[center] += cp * p_;
-
-          this->u[center] -= sx0 * p_;
-          this->u[right] += sx1 * p_;
-          this->v[center] -= sy0 * p_;
-          this->v[top] += sy1 * p_;
+        if (cell.allOpen) {
+          u[center] -= p;
+          u[right] += p;
+          v[center] -= p;
+          v[top] += p;
+        } else {
+          u[center] -= s[left] * p;
+          u[right] += s[right] * p;
+          v[center] -= s[bottom] * p;
+          v[top] += s[top] * p;
         }
       }
     }
   }
 
-  void updateParticleColors() {
+  void updateParticleColors(float dt) {
     float h1 = fInvSpacing;
+    // for each second and not for each picture, so that there is as much foam with many of them
+    // as with few
+    const float fade = 0.07f * dt;
 
     for (int i = 0; i < numParticles; i++) {
-      float s_ = 0.01;
-
-      particleColor[3 * i] = std::clamp<float>(particleColor[3 * i] - s_, 0.0, 1.0f);
-      particleColor[3 * i + 1] = std::clamp<float>(particleColor[3 * i + 1] - s_, 0.0, 1.0f);
-      particleColor[3 * i + 1] = std::clamp<float>(particleColor[3 * i + 2] + s_, 0.0, 1.0f);
+      particleColor[3 * i] = std::clamp(particleColor[3 * i] - fade, 0.0f, 1.0f);
+      particleColor[3 * i + 1] = std::clamp(particleColor[3 * i + 1] - fade, 0.0f, 1.0f);
+      particleColor[3 * i + 2] = std::clamp(particleColor[3 * i + 2] + fade, 0.0f, 1.0f);
 
       float x = particlePos[2 * i];
       float y = particlePos[2 * i + 1];
-      int xi = std::clamp<int>(floor(x * h1), 1, fNumX - 1);
-      int yi = std::clamp<int>(floor(y * h1), 1, fNumY - 1);
+      int xi = std::clamp(static_cast<int>(x * h1), 1, fNumX - 1);
+      int yi = std::clamp(static_cast<int>(y * h1), 1, fNumY - 1);
       int cellNr = xi * fNumY + yi;
 
       float d0 = particleRestDensity;
 
-      if (d0 > 0.0) {
+      if (d0 > 0.0f) {
         float relDensity = particleDensity[cellNr] / d0;
-        if (relDensity < 0.7) {
-          s_ = 0.8;
-          particleColor[3 * i] = s_;
-          particleColor[3 * i + 1] = s_;
+        if (relDensity < 0.7f) {
+          particleColor[3 * i] = 0.8f;
+          particleColor[3 * i + 1] = 0.8f;
           particleColor[3 * i + 2] = 1.0f;
         }
       }
@@ -518,8 +507,9 @@ public:
     cellColor[3 * cellNr + 2] = b;
   }
 
+  /// For who draws the grid. simulate() does not need them, and does not call this.
   void updateCellColors() {
-    std::fill(cellColor.begin(), cellColor.end(), 0.0f);
+    cellColor.assign(3 * fNumCells, 0.0f);
 
     for (int i = 0; i < fNumCells; i++) {
       if (cellType[i] == CellType::SOLID) {
@@ -536,12 +526,14 @@ public:
   }
 
   void set_obstacle(float x, float y, float radius, bool reset, float dt) {
-    float vx = 0.0;
-    float vy = 0.0;
+    float vx = 0.0f;
+    float vy = 0.0f;
 
     if (!reset) {
-      vx = (x - prev_obstacleX) / dt;
-      vy = (y - prev_obstacleY) / dt;
+      // If it jumps to another place, that is from one picture to the next. So without a limit
+      // it would splash more with more pictures a second
+      vx = std::clamp((x - prev_obstacleX) / dt, -maxObstacleSpeed, maxObstacleSpeed);
+      vy = std::clamp((y - prev_obstacleY) / dt, -maxObstacleSpeed, maxObstacleSpeed);
     }
 
     prev_obstacleX = x;
@@ -550,20 +542,28 @@ public:
     int n = fNumY;
     // float cd = 1.0f / espp::fast_inv_sqrt(2) * h;
 
-    for (int i = 1; i < fNumX - 2; i++) {
-      for (int j = 1; j < fNumY - 2; j++) {
+    for (int i = 1; i < fNumX - 1; i++) {
+      for (int j = 1; j < fNumY - 1; j++) {
+        const int center = i * n + j;
 
-        s[i * n + j] = 1.0;
+        s[center] = 1.0f;
 
-        float dx = (i + 0.5) * h - x;
-        float dy = (j + 0.5) * h - y;
+        // NOTE: in float, as double is calculated in software on many chips
+        float dx = (i + 0.5f) * h - x;
+        float dy = (j + 0.5f) * h - y;
 
         if (dx * dx + dy * dy < r * r) {
-          s[i * n + j] = 0.0;
-          u[i * n + j] = vx;
-          u[(i + 1) * n + j] = vx;
-          v[i * n + j] = vy;
-          v[i * n + j + 1] = vy;
+          s[center] = 0.0f;
+          // It moves the water at each of its sides, but not through the walls of the tank: what
+          // is set there stays, as they are solid, and would go on when it is somewhere else
+          if (i > 1)
+            u[center] = vx;
+          if (i < fNumX - 2)
+            u[center + n] = vx;
+          if (j > 1)
+            v[center] = vy;
+          if (j < fNumY - 2)
+            v[center + 1] = vy;
         }
       }
     }
@@ -585,12 +585,11 @@ public:
       handleParticleCollisions(obstacleX, obstacleY, obstacleRadius);
       transferVelocities(true, 0.0f); // TODO: what value here?
       updateParticleDensity();
-      solveIncompressibility(numPressureIters, sdt, overRelaxation, compensateDrift);
+      solveIncompressibility(numPressureIters, overRelaxation, compensateDrift);
       transferVelocities(false, flipRatio);
     }
 
-    updateParticleColors();
-    updateCellColors();
+    updateParticleColors(dt);
   }
 
   // Added:
@@ -598,22 +597,33 @@ public:
   float prev_obstacleY = 0.0f;
   float obstacle_velX = 0.0f;
   float obstacle_velY = 0.0f;
+  float maxObstacleSpeed = 1200.0f; ///< of it in each direction
 
   // Original:
-  float density;
   int fNumX, fNumY;
   float h, fInvSpacing;
   int fNumCells;
-  std::vector<float> u, v, du, dv, prevU, prevV, p, s;
-  std::vector<int> cellType;
-  std::vector<float> cellColor;
+  // (They are allocated in this order)
+  Data<float> u, v, s;
+  Data<uint8_t> cellType;
+  /// A cell with water in it, for solveIncompressibility()
+  struct FluidCell {
+    int index{0};
+    bool allOpen{false};  ///< none of its neighbors is solid
+    float factor{0};      ///< from what flows out of it to what each side has to change
+    float compression{0}; ///< how much denser it is than water at rest
+  };
+  Data<FluidCell> fluidCells;
   int maxParticles;
-  std::vector<float> particlePos, particleColor, particleVel;
-  std::vector<float> particleDensity;
+  Data<float> particlePos, particleVel, particleColor;
+  Data<float> particleDensity;
+  Data<float> du, dv, prevU, prevV;
   float particleRestDensity, particleRadius;
   float pInvSpacing;
   int pNumX, pNumY, pNumCells;
-  std::vector<int> numCellParticles, firstCellParticle, cellParticleIds;
+  Data<int> numCellParticles, firstCellParticle, cellParticleIds;
   int numParticles;
+  /// empty until updateCellColors()
+  Data<float> cellColor;
 }; // class FlipFluid
 } // namespace fluid

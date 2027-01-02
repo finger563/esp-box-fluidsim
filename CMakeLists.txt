@@ -8,7 +8,7 @@ set(EXTRA_COMPONENT_DIRS
 
 set(
   COMPONENTS
-  "main esptool_py esp-box filters timer fluidsim"
+  "main esptool_py dirty_regions esp-box filters timer fluidsim"
   CACHE STRING
   "List of components to include"
   )
